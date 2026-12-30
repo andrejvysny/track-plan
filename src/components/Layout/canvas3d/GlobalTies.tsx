@@ -3,18 +3,18 @@ import * as THREE from 'three';
 import type { LayoutState } from '../../../types/layout';
 import type { TrackComponentDefinition } from '../../../types/trackSystem';
 import { getCachedTrackGeometry } from '../../../geometry/trackGeometryCache3D';
+import { TIE_LENGTH_MM } from '../../../constants/scene3d';
 import { toRad } from '../../../geometry/geometryUtils';
 import { getConnectorElevationMm } from '../../../utils/elevationUtils';
 
 const tieMaterial = new THREE.MeshStandardMaterial({
-  color: 0x6b4226,
+  color: 0x4a3527,
   roughness: 0.9,
   metalness: 0.05,
 });
 
-const TIE_WIDTH = 17;
-const TIE_DEPTH = 1.5;
-const tieGeometry = new THREE.BoxGeometry(TIE_WIDTH, TIE_DEPTH, 2);
+const TIE_DEPTH = 3;
+const tieGeometry = new THREE.BoxGeometry(TIE_LENGTH_MM, TIE_DEPTH, 3);
 
 interface GlobalTiesProps {
   layout: LayoutState;
@@ -94,6 +94,8 @@ export function GlobalTies({ layout, componentMap }: GlobalTiesProps) {
       ref={meshRef}
       args={[tieGeometry, tieMaterial, worldTies.length]}
       frustumCulled={false}
+      castShadow
+      receiveShadow
     />
   );
 }

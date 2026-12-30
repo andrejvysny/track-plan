@@ -30,6 +30,8 @@ type DragPreview = { x: number; y: number; rotationDeg: number };
 
 export type ShapeRendererProps = {
   shape: CanvasShape;
+  /** Text colour override for light backgrounds */
+  ink?: string;
   isSelected: boolean;
   isDragging: boolean;
   dragPreview: DragPreview | null;
@@ -44,6 +46,7 @@ export type ShapeRendererProps = {
 
 export const ShapeRenderer = memo(function ShapeRenderer({
   shape,
+  ink,
   isSelected,
   isDragging,
   dragPreview,
@@ -161,7 +164,8 @@ export const ShapeRenderer = memo(function ShapeRenderer({
             textAnchor="middle"
             dominantBaseline="middle"
             fontSize={textShape.fontSize}
-            className="fill-slate-100"
+            className={ink ? undefined : 'fill-slate-100'}
+            fill={ink}
             onDoubleClick={(event) => {
               event.stopPropagation();
               event.preventDefault();

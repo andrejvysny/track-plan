@@ -4,20 +4,25 @@ import type { TrackComponentDefinition, TrackComponentType } from './types/track
 import type { Canvas3DCameraState } from './components/Layout/Canvas3D';
 import { pikoA_H0 } from './data/pikoA_H0';
 import { Canvas, type CanvasHandle } from './components/Layout/Canvas';
-import { ComponentsSidebar } from './components/Layout/ComponentsSidebar';
+import { ComponentsSidebar, type SidebarTab } from './components/Layout/ComponentsSidebar';
 import { ProjectsSidebar } from './components/Layout/ProjectsSidebar';
+import { WiringPanel } from './components/Layout/WiringPanel';
 import { TopToolbar } from './components/Layout/TopToolbar';
 import { TrackUsageCounter } from './components/Layout/TrackUsageCounter';
 import { useProjectsState } from './state/projectsState';
 import { buildLayoutSvgString } from './export/exportSvg';
 import type { EndpointRef } from './types/trackSystem';
 import type { DrawingTool } from './types/layout';
+import type { SceneryTool } from './types/scenery';
+import type { WiringSelection, WiringTool } from './types/wiring';
 import { ROTATION_STEP_DEG } from './constants/layout';
+import { isTypingTarget } from './utils/keyboard';
 import { generateId } from './utils/idGenerator';
 import { TRACK_COMPONENT_TYPES } from './constants/trackUsage';
 import type { TrackUsageComponentCount, TrackUsageSummary } from './types/trackUsage';
 import { connectionMatchesEndpoints } from './utils/connectionUtils';
 import { buildProjectExport, parseProjectImport } from './utils/projectSerialization';
+import { buildCableListCsv } from './utils/wiringAnalysis';
 import { propagateConnectorElevations } from './utils/elevationUtils';
 
 const Canvas3D = lazy(() => import('./components/Layout/Canvas3D'));
@@ -47,6 +52,11 @@ function App() {
   const [debugMode, setDebugMode] = useState(false);
   const [showColors, setShowColors] = useState(true);
   const [drawingTool, setDrawingTool] = useState<DrawingTool | null>(null);
+  const [illustrated, setIllustrated] = useState(false);
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('tracks');
+  const [sceneryTool, setSceneryTool] = useState<SceneryTool | null>(null);
+  const [wiringTool, setWiringTool] = useState<WiringTool | null>(null);
+  const [wiringSelection, setWiringSelection] = useState<WiringSelection | null>(null);
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
   const [cameraByProjectId, setCameraByProjectId] = useState<Record<string, Canvas3DCameraState>>(
     {}
@@ -58,6 +68,57 @@ function App() {
     (ids: string[]) => setSelectedItemIds(new Set(ids)),
     []
   );
+
+  // Scenery, which wiring attaches to, only shows in the plan, so the two switches move together.
+  const handleSidebarTabChange = (tab: SidebarTab) => {
+    setSidebarTab(tab);
+    setSceneryTool(null);
+    setWiringTool(null);
+    setWiringSelection(null);
+    setSelectedItemIds(new Set());
+    setSelectedEndpoints([]);
+    if (tab !== 'tracks') setIllustrated(true);
+  };
+
+  const handleToggleIllustrated = () => {
+    if (illustrated) handleSidebarTabChange('tracks');
+    setIllustrated(!illustrated);
+  };
+
+  const handleSceneryToolChange = (tool: SceneryTool | null) => {
+    setSceneryTool(tool);
+    if (tool) {
+      setDrawingTool(null);
+      setViewMode('2d');
+    }
+  };
+
+  const handleDrawingToolChange = (tool: DrawingTool | null) => {
+    setDrawingTool(tool);
+    if (tool) {
+      setSceneryTool(null);
+      setWiringTool(null);
+    }
+  };
+
+  const handleWiringToolChange = (tool: WiringTool | null) => {
+    setWiringTool(tool);
+    if (tool) {
+      setDrawingTool(null);
+      setViewMode('2d');
+    }
+  };
+
+  const handleSceneryToolDone = useCallback(() => setSceneryTool(null), []);
+  const handleWiringToolDone = useCallback(() => setWiringTool(null), []);
+
+  const handleCreateExample = async () => {
+    const { createExampleLayout } = await import('./data/exampleLayout');
+    addImportedProject({ name: 'Example plan', layout: createExampleLayout() });
+    setViewMode('2d');
+    setIllustrated(true);
+    requestAnimationFrame(() => canvasRef.current?.fitView());
+  };
 
   const activeTrackSystem = useMemo(() => {
     const system =
@@ -72,15 +133,7 @@ function App() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      // Ignore if typing in an input
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
-        return;
-      }
-
-      // Ignore if content editable is focused (e.g. text shape editor)
-      if ((event.target as HTMLElement).isContentEditable) {
-        return;
-      }
+      if (isTypingTarget(event.target)) return;
 
       const isMod = event.ctrlKey || event.metaKey;
       const isShift = event.shiftKey;
@@ -201,6 +254,8 @@ function App() {
       placedItems: [],
       connections: [],
       shapes: [],
+      scenery: [],
+      wiring: undefined,
     }));
   };
 
@@ -214,7 +269,52 @@ function App() {
     return `${fallback}.${extension}`;
   };
 
+  const downloadBlob = (blob: Blob, fileName: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportCableList = () => {
+    if (!activeProject?.layout.wiring) return;
+    // The byte order mark makes spreadsheets read the file as UTF-8.
+    const csv = `\uFEFF${buildCableListCsv(activeProject.layout.wiring)}`;
+    downloadBlob(
+      new Blob([csv], { type: 'text/csv' }),
+      buildFileName(`${activeProject.name} cables`, 'csv')
+    );
+  };
+
+  const exportIllustrated = async (format: 'svg' | 'png') => {
+    if (!activeProject || !activeLayout || !activeTrackSystem) return;
+    try {
+      const { buildIllustratedSvg, rasterizeSvg } = await import('./export/exportIllustrated');
+      const plan = buildIllustratedSvg(activeLayout, activeTrackSystem, {
+        wiring: sidebarTab === 'wiring',
+      });
+      if (!plan) {
+        window.alert('The plan is empty. Nothing to export yet.');
+        return;
+      }
+      const blob =
+        format === 'svg'
+          ? new Blob([plan.svg], { type: 'image/svg+xml' })
+          : await rasterizeSvg(plan.svg, plan.width, plan.height);
+      downloadBlob(blob, buildFileName(activeProject.name, format));
+    } catch (error) {
+      console.error('Failed to export the illustrated plan', error);
+      window.alert('Export failed. Please check the console for details.');
+    }
+  };
+
   const handleExportSvg = () => {
+    if (illustrated) {
+      void exportIllustrated('svg');
+      return;
+    }
     if (!activeProject || !activeLayout || !activeTrackSystem) {
       console.warn('Nothing to export yet');
       return;
@@ -439,6 +539,9 @@ function App() {
         onReload={reloadFromLocalStorage}
         onResetLayout={handleResetLayout}
         onExportSvg={handleExportSvg}
+        onExportPng={() => void exportIllustrated('png')}
+        illustrated={illustrated}
+        onToggleIllustrated={handleToggleIllustrated}
         onExportJson={handleExportProjectJson}
         onImport={handleImportRequest}
         onConnectEndpoints={handleConnectEndpoints}
@@ -463,7 +566,7 @@ function App() {
         canExportProject={Boolean(activeProject)}
         debugMode={debugMode}
         drawingTool={drawingTool}
-        onDrawingToolChange={setDrawingTool}
+        onDrawingToolChange={handleDrawingToolChange}
         onDimensionAction={handleDimensionAction}
         viewMode={viewMode}
         onToggleViewMode={() => setViewMode((m) => (m === '2d' ? '3d' : '2d'))}
@@ -483,11 +586,12 @@ function App() {
           activeProjectId={projectsState.activeProjectId}
           onSelectProject={setActiveProjectId}
           onCreateProject={createProject}
+          onCreateExample={handleCreateExample}
           onRenameProject={handleRenameProject}
           onDeleteProject={handleDeleteProject}
         />
 
-        <div className="flex flex-1 overflow-hidden">
+        <div className="flex min-w-0 flex-1 overflow-hidden">
           {viewMode === '2d' ? (
             <Canvas
               ref={canvasRef}
@@ -499,8 +603,15 @@ function App() {
               debugMode={debugMode}
               showColors={showColors}
               drawingTool={drawingTool}
-              undo={undo}
-              redo={redo}
+              illustrated={illustrated}
+              sceneryMode={sidebarTab === 'scenery'}
+              sceneryTool={sceneryTool}
+              onSceneryToolDone={handleSceneryToolDone}
+              wiringMode={sidebarTab === 'wiring'}
+              wiringTool={wiringTool}
+              wiringSelection={wiringSelection}
+              onWiringSelect={setWiringSelection}
+              onWiringToolDone={handleWiringToolDone}
             />
           ) : (
             <Suspense
@@ -519,12 +630,29 @@ function App() {
                 onUpdateElevation={handleUpdateElevation}
                 cameraState={activeProject ? (cameraByProjectId[activeProject.id] ?? null) : null}
                 onCameraStateChange={handleCameraStateChange}
+                wiringActive={sidebarTab === 'wiring'}
               />
             </Suspense>
           )}
         </div>
 
         <ComponentsSidebar
+          tab={sidebarTab}
+          onTabChange={handleSidebarTabChange}
+          sceneryTool={sceneryTool}
+          onSceneryToolChange={handleSceneryToolChange}
+          wiringPanel={
+            activeLayout && (
+              <WiringPanel
+                layout={activeLayout}
+                tool={wiringTool}
+                onToolChange={handleWiringToolChange}
+                onSelect={setWiringSelection}
+                onUpdateLayout={updateActiveProjectLayout}
+                onExportCableList={handleExportCableList}
+              />
+            )
+          }
           trackSystem={activeTrackSystem}
           onComponentClick={handleComponentClick}
         />

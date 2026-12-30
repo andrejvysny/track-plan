@@ -1,14 +1,62 @@
 import * as THREE from 'three';
 import type { TrackComponentDefinition } from '../types/trackSystem';
-import {
-  getTrackCurves3D,
-  RAIL_RADIUS_MM,
-  TIE_SPACING_MM,
-  type TrackCurve3D,
-} from './trackGeometry3D';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { RAIL_TOP_Y, TIE_SPACING_MM, TIE_TOP_Y } from '../constants/scene3d';
+import { sweepProfile, type ProfileCorner } from './meshBuilders';
+import { getTrackCurves3D, type TrackCurve3D } from './trackGeometry3D';
+
+/** Rails are only 2 mm thick, so clicks are tested against a tube as wide as the ties. */
+const PICK_RADIUS_MM = 14;
+
+const RUST = new THREE.Color('#6b4a38');
+const STEEL = new THREE.Color('#cfd6dd');
+
+/** Rusty web and foot with a polished head, like a real rail. */
+const RAIL_PROFILE: ProfileCorner[] = [
+  [-1.4, TIE_TOP_Y],
+  [-1.4, TIE_TOP_Y + 0.5, RUST],
+  [-0.45, TIE_TOP_Y + 0.8, RUST],
+  [-0.45, RAIL_TOP_Y - 0.8, RUST],
+  [-0.8, RAIL_TOP_Y - 0.6, RUST],
+  [-0.8, RAIL_TOP_Y, STEEL],
+  [0.8, RAIL_TOP_Y, STEEL],
+  [0.8, RAIL_TOP_Y - 0.6, STEEL],
+  [0.45, RAIL_TOP_Y - 0.8, RUST],
+  [0.45, TIE_TOP_Y + 0.8, RUST],
+  [1.4, TIE_TOP_Y + 0.5, RUST],
+  [1.4, TIE_TOP_Y, RUST],
+];
+
+/** Both rails of every route of a track piece, merged into one geometry. */
+export function buildRailGeometry(curves: TrackCurve3D[]): THREE.BufferGeometry {
+  const rails = curves.flatMap(({ leftRail, rightRail, lengthMm }) => {
+    const straight = leftRail instanceof THREE.LineCurve3;
+    const segments = straight ? 1 : Math.max(8, Math.ceil(lengthMm / 8));
+    return [leftRail, rightRail].map((rail) =>
+      sweepProfile(rail.getPoints(segments), RAIL_PROFILE)
+    );
+  });
+  const merged = mergeGeometries(rails);
+  rails.forEach((rail) => rail.dispose());
+  return merged;
+}
+
+export function buildPickGeometries(curves: TrackCurve3D[]): THREE.TubeGeometry[] {
+  return curves.map(
+    ({ centerline, lengthMm }) =>
+      new THREE.TubeGeometry(
+        centerline,
+        Math.max(2, Math.ceil(lengthMm / 30)),
+        PICK_RADIUS_MM,
+        4,
+        false
+      )
+  );
+}
 
 export interface CachedTrackGeometry {
-  railGeometries: THREE.TubeGeometry[];
+  railGeometry: THREE.BufferGeometry;
+  pickGeometries: THREE.TubeGeometry[];
   tiePositions: {
     position: THREE.Vector3;
     rotationY: number;
@@ -39,7 +87,6 @@ export function getCachedTrackGeometry(def: TrackComponentDefinition): CachedTra
   if (existing) return existing;
 
   const curves = getTrackCurves3D(def);
-  const railGeometries: THREE.TubeGeometry[] = [];
   const tiePositions: {
     position: THREE.Vector3;
     rotationY: number;
@@ -49,21 +96,12 @@ export function getCachedTrackGeometry(def: TrackComponentDefinition): CachedTra
   }[] = [];
 
   for (const curve of curves) {
-    const tubularSegments = Math.max(8, Math.ceil(curve.lengthMm / 5));
-    railGeometries.push(
-      new THREE.TubeGeometry(curve.leftRail, tubularSegments, RAIL_RADIUS_MM, 6, false),
-      new THREE.TubeGeometry(curve.rightRail, tubularSegments, RAIL_RADIUS_MM, 6, false)
-    );
-
-    const numTies = Math.max(1, Math.floor(curve.lengthMm / TIE_SPACING_MM));
-    for (let i = 0; i <= numTies; i++) {
-      const t = i / numTies;
+    const numTies = Math.max(1, Math.round(curve.lengthMm / TIE_SPACING_MM));
+    for (let i = 0; i < numTies; i++) {
+      // Half a pitch in from both ends keeps the spacing even across joints.
+      const t = (i + 0.5) / numTies;
       const point = curve.centerline.getPoint(t);
       const tangent = curve.centerline.getTangent(t);
-      const previous = tiePositions[tiePositions.length - 1];
-      if (previous && previous.position.distanceToSquared(point) < 1e-4) {
-        continue;
-      }
       tiePositions.push({
         position: point,
         rotationY: Math.atan2(tangent.x, tangent.z),
@@ -74,14 +112,19 @@ export function getCachedTrackGeometry(def: TrackComponentDefinition): CachedTra
     }
   }
 
-  const entry: CachedTrackGeometry = { railGeometries, tiePositions, curves };
+  const entry: CachedTrackGeometry = {
+    railGeometry: buildRailGeometry(curves),
+    pickGeometries: buildPickGeometries(curves),
+    tiePositions,
+    curves,
+  };
   cache.set(cacheKey, entry);
   return entry;
 }
 
 export function clearTrackGeometryCache(): void {
   for (const entry of cache.values()) {
-    for (const geo of entry.railGeometries) {
+    for (const geo of [entry.railGeometry, ...entry.pickGeometries]) {
       geo.dispose();
     }
   }

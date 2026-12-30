@@ -8,6 +8,7 @@ interface TopToolbarProps {
   onReload: () => void;
   onResetLayout: () => void;
   onExportSvg: () => void;
+  onExportPng: () => void;
   onExportJson: () => void;
   onImport: () => void;
   onConnectEndpoints: () => void;
@@ -31,6 +32,8 @@ interface TopToolbarProps {
   debugMode: boolean;
   showColors: boolean;
   onToggleColors: () => void;
+  illustrated: boolean;
+  onToggleIllustrated: () => void;
   drawingTool: DrawingTool | null;
   onDrawingToolChange: (tool: DrawingTool | null) => void;
   onDimensionAction?: (type: 'center' | 'inner' | 'outer') => boolean;
@@ -44,6 +47,7 @@ export function TopToolbar({
   // onReload,
   // onResetLayout,
   onExportSvg,
+  onExportPng,
   onExportJson,
   onImport,
   onConnectEndpoints,
@@ -67,6 +71,8 @@ export function TopToolbar({
   debugMode,
   showColors,
   onToggleColors,
+  illustrated,
+  onToggleIllustrated,
   drawingTool,
   onDrawingToolChange,
   onDimensionAction,
@@ -94,15 +100,15 @@ export function TopToolbar({
   const neutralButton =
     'border-slate-800 bg-slate-900 text-slate-100 hover:border-slate-600 hover:bg-slate-800 hover:text-slate-100 disabled:border-slate-800 disabled:bg-slate-900/70 disabled:text-slate-600';
   return (
-    <header className="toolbar-top flex h-12 items-center justify-between border-b border-slate-800 bg-slate-950 px-4 text-slate-100">
-      <div>
+    <header className="toolbar-top flex h-12 items-center justify-between gap-2 overflow-x-auto border-b border-slate-800 bg-slate-950 px-4 text-slate-100">
+      <div className="w-32 shrink-0">
         <p className="text-sm font-semibold text-slate-100">Track Planner</p>
-        <p className="text-xs text-slate-400">
+        <p className="truncate text-xs text-slate-400">
           {activeProject ? `Project • ${activeProject.name}` : 'No project selected'}
         </p>
       </div>
-      <div className="flex flex-1 items-center justify-between gap-4 text-xs">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-1 items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onUndo}
@@ -121,7 +127,7 @@ export function TopToolbar({
           >
             <Redo className="h-4 w-4" aria-hidden />
           </button>
-          <div className="flex items-center gap-2 border-r border-slate-800 pr-3">
+          <div className="flex items-center gap-2 border-r border-slate-800 pr-2">
             <span className="text-xs text-slate-400">Shapes:</span>
             <button
               type="button"
@@ -156,7 +162,7 @@ export function TopToolbar({
               ╱
             </button>
           </div>
-          <div className="flex items-center gap-2 border-r border-slate-800 pr-3">
+          <div className="flex items-center gap-2 border-r border-slate-800 pr-2">
             <span className="text-xs text-slate-400">Base plane:</span>
             <button
               type="button"
@@ -179,7 +185,7 @@ export function TopToolbar({
               ⬠
             </button>
           </div>
-          <div className="flex items-center gap-2 border-r border-slate-800 pr-3">
+          <div className="flex items-center gap-2 border-r border-slate-800 pr-2">
             <span className="text-xs text-slate-400">Dim:</span>
             <button
               type="button"
@@ -213,7 +219,7 @@ export function TopToolbar({
           </div>
         </div>
 
-        <div className="flex flex-1 items-center justify-center gap-3">
+        <div className="flex flex-1 items-center justify-center gap-2">
           <button
             type="button"
             onClick={onConnectEndpoints}
@@ -264,7 +270,7 @@ export function TopToolbar({
           </button>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onToggleViewMode}
@@ -275,18 +281,31 @@ export function TopToolbar({
           </button>
           <button
             type="button"
-            onClick={onToggleDebug}
-            className={`${baseControlStyles} ${debugButton} ${debugMode ? 'border-purple-400 bg-purple-500/30' : ''}`}
+            onClick={onToggleIllustrated}
+            aria-pressed={illustrated}
+            className={`${baseControlStyles} ${illustrated ? shapeButtonActive : shapeButton}`}
+            title="Illustrated plan: realistic track, terrain, buildings and room"
           >
-            DEBUG
+            PLAN
           </button>
-          <button
-            type="button"
-            onClick={onToggleColors}
-            className={`${baseControlStyles} ${debugButton} ${showColors ? 'border-purple-400 bg-purple-500/30' : ''}`}
-          >
-            COLORS
-          </button>
+          {!illustrated && (
+            <>
+              <button
+                type="button"
+                onClick={onToggleDebug}
+                className={`${baseControlStyles} ${debugButton} ${debugMode ? 'border-purple-400 bg-purple-500/30' : ''}`}
+              >
+                DEBUG
+              </button>
+              <button
+                type="button"
+                onClick={onToggleColors}
+                className={`${baseControlStyles} ${debugButton} ${showColors ? 'border-purple-400 bg-purple-500/30' : ''}`}
+              >
+                COLORS
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={onExportSvg}
@@ -295,6 +314,17 @@ export function TopToolbar({
           >
             Export SVG
           </button>
+          {illustrated && (
+            <button
+              type="button"
+              onClick={onExportPng}
+              disabled={!canExportProject}
+              className={`${baseControlStyles} ${neutralButton}`}
+              title="Illustrated plan as a PNG image"
+            >
+              PNG
+            </button>
+          )}
           <button
             type="button"
             onClick={onExportJson}

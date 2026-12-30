@@ -1,7 +1,23 @@
-import type { DragEvent } from 'react'
+import type { DragEvent, ReactNode } from 'react'
 import type { TrackComponentDefinition, TrackSystemDefinition } from '../../types/trackSystem'
+import type { SceneryTool } from '../../types/scenery'
+import { SceneryPalette } from './SceneryPalette'
+
+export type SidebarTab = 'tracks' | 'scenery' | 'wiring'
+
+const TAB_LABELS: Record<SidebarTab, string> = {
+  tracks: 'Tracks',
+  scenery: 'Scenery',
+  wiring: 'Wiring',
+}
 
 interface ComponentsSidebarProps {
+  tab: SidebarTab
+  onTabChange: (tab: SidebarTab) => void
+  sceneryTool: SceneryTool | null
+  onSceneryToolChange: (tool: SceneryTool | null) => void
+  /** Content of the Wiring tab */
+  wiringPanel: ReactNode
   trackSystem: TrackSystemDefinition | null
   onComponentClick?: (component: TrackComponentDefinition) => void
 }
@@ -30,7 +46,15 @@ function formatComponentSubtitle(component: TrackComponentDefinition): string {
   return ''
 }
 
-export function ComponentsSidebar({ trackSystem, onComponentClick }: ComponentsSidebarProps) {
+export function ComponentsSidebar({
+  tab,
+  onTabChange,
+  sceneryTool,
+  onSceneryToolChange,
+  wiringPanel,
+  trackSystem,
+  onComponentClick,
+}: ComponentsSidebarProps) {
   const handleDragStart = (event: DragEvent<HTMLButtonElement>, component: TrackComponentDefinition) => {
     if (!trackSystem) return
     const payload = {
@@ -45,14 +69,38 @@ export function ComponentsSidebar({ trackSystem, onComponentClick }: ComponentsS
   return (
     <aside className="sidebar-right w-64 border-l border-slate-800 bg-slate-950 flex flex-col text-slate-100">
       <header className="flex flex-col gap-1 border-b border-slate-800 px-4 py-3">
-        <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">Components</span>
-        <p className="text-sm font-medium text-slate-100">
-          {trackSystem ? `Components – ${trackSystem.name}` : 'No active track system'}
-        </p>
+        <div className="flex gap-1" role="tablist">
+          {(Object.keys(TAB_LABELS) as SidebarTab[]).map((key) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              onClick={() => onTabChange(key)}
+              className={`flex-1 rounded border px-2 py-1 text-xs font-semibold transition ${
+                tab === key
+                  ? 'border-blue-500/60 bg-blue-500/20 text-blue-100'
+                  : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-600'
+              }`}
+            >
+              {TAB_LABELS[key]}
+            </button>
+          ))}
+        </div>
+        {tab === 'tracks' && (
+          <p className="text-sm font-medium text-slate-100">
+            {trackSystem ? `Components – ${trackSystem.name}` : 'No active track system'}
+          </p>
+        )}
       </header>
 
-      <div className="flex-1 overflow-y-auto px-4 py-3">
-        {trackSystem ? (
+      {/* Bottom padding keeps the last entries clear of the floating track counter */}
+      <div className="flex-1 overflow-y-auto px-4 pb-20 pt-3">
+        {tab === 'scenery' && trackSystem ? (
+          <SceneryPalette tool={sceneryTool} onToolChange={onSceneryToolChange} />
+        ) : tab === 'wiring' && trackSystem ? (
+          wiringPanel
+        ) : trackSystem ? (
           <ul className="space-y-2">
             {trackSystem.components.map((component) => {
               const subtitle = formatComponentSubtitle(component)

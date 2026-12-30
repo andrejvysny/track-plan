@@ -1,14 +1,15 @@
 import { Suspense, useMemo, useCallback, useRef, useEffect, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { OrbitControls, GizmoHelper, GizmoViewport, Grid } from '@react-three/drei';
+import { OrbitControls, GizmoHelper, GizmoViewport } from '@react-three/drei';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import * as THREE from 'three';
 import type { LayoutState, PlacedItem } from '../../types/layout';
 import type { TrackSystemDefinition, TrackComponentDefinition } from '../../types/trackSystem';
 import { TrackScene } from './canvas3d/TrackScene';
 import { TrackLabels } from './canvas3d/TrackLabels';
-import { Baseboard, BASEBOARD_SURFACE_Y } from './canvas3d/Baseboard';
+import { LayoutScene } from './canvas3d/LayoutScene';
 import { ElevationPanel } from './canvas3d/ElevationPanel';
+import { isRoomElement } from '../../utils/sceneryUtils';
 import { computeSceneBounds, type SceneBounds3D } from './canvas3d/sceneBounds';
 
 export interface Canvas3DCameraState {
@@ -25,6 +26,8 @@ interface Canvas3DProps {
   onUpdateElevation?: (itemId: string, connectorElevationsMm: Record<string, number>) => void;
   cameraState?: Canvas3DCameraState | null;
   onCameraStateChange?: (state: Canvas3DCameraState) => void;
+  /** Shows cables and boards until the user switches them off */
+  wiringActive?: boolean;
 }
 
 interface PerfStats {
@@ -34,20 +37,10 @@ interface PerfStats {
   triangles: number;
 }
 
-function SceneSetup() {
-  return (
-    <>
-      <ambientLight intensity={0.35} />
-      <hemisphereLight intensity={0.22} color="#e5e7eb" groundColor="#0f172a" />
-      <directionalLight position={[700, 1200, 500]} intensity={0.9} castShadow={false} />
-    </>
-  );
-}
-
 function createFitCameraState(bounds: SceneBounds3D): Canvas3DCameraState {
-  const orbitRadius = Math.max(bounds.sizeXZ * 0.95, 850);
+  const orbitRadius = Math.max(bounds.sizeXZ * 0.8, 600);
   const targetY = Math.max(bounds.cy * 0.35, 0);
-  const cameraY = Math.max(bounds.maxY + orbitRadius * 0.55, 450);
+  const cameraY = bounds.maxY + orbitRadius * 0.7;
   return {
     target: [bounds.cx, targetY, bounds.cz],
     position: [bounds.cx + orbitRadius * 0.7, cameraY, bounds.cz + orbitRadius * 0.7],
@@ -58,7 +51,7 @@ function CameraClipping({ bounds }: { bounds: SceneBounds3D }) {
   const camera = useThree((state) => state.camera as THREE.PerspectiveCamera);
 
   useEffect(() => {
-    const near = Math.min(Math.max(bounds.sizeXZ * 0.003, 0.6), 8);
+    const near = Math.min(Math.max(bounds.sizeXZ * 0.003, 4), 12);
     const heightSpan = Math.max(bounds.maxY - bounds.minY, 200);
     const far = Math.max(bounds.sizeXZ * 8 + heightSpan * 4, 6000);
     camera.near = near;
@@ -69,59 +62,6 @@ function CameraClipping({ bounds }: { bounds: SceneBounds3D }) {
   return null;
 }
 
-function AdaptiveGrid({ bounds }: { bounds: SceneBounds3D }) {
-  const camera = useThree((state) => state.camera);
-  const [lod, setLod] = useState<'near' | 'mid' | 'far'>('mid');
-  const lodRef = useRef(lod);
-
-  useFrame(() => {
-    const dx = camera.position.x - bounds.cx;
-    const dz = camera.position.z - bounds.cz;
-    const dy = camera.position.y - bounds.cy;
-    const distance = Math.hypot(dx, dz, dy * 0.65);
-    const nextLod = distance < 1700 ? 'near' : distance < 3800 ? 'mid' : 'far';
-    if (lodRef.current !== nextLod) {
-      lodRef.current = nextLod;
-      setLod(nextLod);
-    }
-  });
-
-  const settings =
-    lod === 'near'
-      ? {
-          cellSize: 50,
-          sectionSize: 250,
-          fadeDistance: 2600,
-        }
-      : lod === 'mid'
-        ? {
-            cellSize: 100,
-            sectionSize: 500,
-            fadeDistance: 5200,
-          }
-        : {
-            cellSize: 200,
-            sectionSize: 1000,
-            fadeDistance: 9000,
-          };
-
-  return (
-    <Grid
-      args={[10000, 10000]}
-      cellSize={settings.cellSize}
-      cellThickness={0.45}
-      cellColor="#334155"
-      sectionSize={settings.sectionSize}
-      sectionThickness={0.95}
-      sectionColor="#475569"
-      fadeDistance={settings.fadeDistance}
-      fadeStrength={1}
-      position={[bounds.cx, BASEBOARD_SURFACE_Y - 0.2, bounds.cz]}
-      infiniteGrid
-    />
-  );
-}
-
 function PerformanceSampler({ onUpdate }: { onUpdate: (stats: PerfStats) => void }) {
   const gl = useThree((state) => state.gl);
   const accumulatorRef = useRef({
@@ -130,7 +70,17 @@ function PerformanceSampler({ onUpdate }: { onUpdate: (stats: PerfStats) => void
     frameMsSum: 0,
   });
 
+  useEffect(() => {
+    // The gizmo renders in a second pass; without this the counters would only cover that pass.
+    gl.info.autoReset = false;
+    return () => {
+      gl.info.autoReset = true;
+    };
+  }, [gl]);
+
   useFrame((_state, delta) => {
+    const { calls, triangles } = gl.info.render;
+    gl.info.reset();
     const accumulator = accumulatorRef.current;
     accumulator.seconds += delta;
     accumulator.frames += 1;
@@ -144,8 +94,8 @@ function PerformanceSampler({ onUpdate }: { onUpdate: (stats: PerfStats) => void
     onUpdate({
       fps: frameCount / accumulator.seconds,
       frameMs: accumulator.frameMsSum / frameCount,
-      drawCalls: gl.info.render.calls,
-      triangles: gl.info.render.triangles,
+      drawCalls: calls,
+      triangles,
     });
 
     accumulator.seconds = 0;
@@ -251,6 +201,7 @@ function CameraController({
       ref={controlsRef}
       makeDefault
       enableDamping
+      screenSpacePanning={false}
       dampingFactor={0.1}
       minDistance={70}
       maxDistance={maxDistance}
@@ -264,6 +215,26 @@ function CameraController({
   );
 }
 
+interface ViewToggleProps {
+  label: string;
+  active: boolean;
+  onChange: (active: boolean) => void;
+}
+
+function ViewToggle({ label, active, onChange }: ViewToggleProps) {
+  return (
+    <button
+      onClick={() => onChange(!active)}
+      aria-pressed={active}
+      className={`rounded px-2 py-1 text-xs ${
+        active ? 'bg-sky-600 text-white' : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
+      }`}
+    >
+      {label}
+    </button>
+  );
+}
+
 export default function Canvas3D({
   layout,
   trackSystem,
@@ -273,8 +244,14 @@ export default function Canvas3D({
   onUpdateElevation,
   cameraState,
   onCameraStateChange,
+  wiringActive = false,
 }: Canvas3DProps) {
   const [showLabels, setShowLabels] = useState(false);
+  const [showEndpoints, setShowEndpoints] = useState(false);
+  const [night, setNight] = useState(false);
+  const [showRoom, setShowRoom] = useState(true);
+  const [wiringChoice, setWiringChoice] = useState<boolean | null>(null);
+  const showWiring = wiringChoice ?? wiringActive;
   const [fitVersion, setFitVersion] = useState(0);
   const [isInteracting, setIsInteracting] = useState(false);
   const [perfStats, setPerfStats] = useState<PerfStats | null>(null);
@@ -283,13 +260,9 @@ export default function Canvas3D({
     if (typeof window === 'undefined') {
       return 1;
     }
-    return Math.min(window.devicePixelRatio || 1, 1.35);
+    return Math.min(window.devicePixelRatio || 1, 2);
   }, []);
-  const currentDpr = isInteracting ? 0.85 : maxDpr;
-
-  const handleCreated = useCallback((state: { gl: THREE.WebGLRenderer }) => {
-    state.gl.setClearColor(new THREE.Color('#0f172a'));
-  }, []);
+  const currentDpr = isInteracting ? Math.min(maxDpr, 1.25) : maxDpr;
 
   const handlePointerMissed = useCallback(
     (event: unknown) => {
@@ -326,6 +299,8 @@ export default function Canvas3D({
     [layout, componentMap]
   );
 
+  const hasRoom = useMemo(() => layout?.scenery?.some(isRoomElement) ?? false, [layout?.scenery]);
+
   const selectedItem: PlacedItem | null = useMemo(() => {
     if (!layout || !selectedItemIds || selectedItemIds.size !== 1) return null;
     const id = selectedItemIds.values().next().value as string;
@@ -342,11 +317,11 @@ export default function Canvas3D({
         frameloop="demand"
         dpr={currentDpr}
         camera={{ fov: 50, near: 5, far: 30000, position: initialCameraState.position }}
-        onCreated={handleCreated}
+        shadows="percentage"
+        gl={{ toneMapping: THREE.NeutralToneMapping }}
         onPointerMissed={handlePointerMissed}
       >
         <Suspense fallback={null}>
-          <SceneSetup />
           <CameraClipping bounds={sceneBounds} />
           <CameraController
             bounds={sceneBounds}
@@ -356,15 +331,22 @@ export default function Canvas3D({
             onCameraStateChange={onCameraStateChange}
             onInteractionChange={setIsInteracting}
           />
-          <Baseboard bounds={sceneBounds} basePlane={layout?.basePlane} />
-          <AdaptiveGrid bounds={sceneBounds} />
           {layout && trackSystem && (
             <>
+              <LayoutScene
+                layout={layout}
+                componentMap={componentMap}
+                bounds={sceneBounds}
+                night={night}
+                showRoom={showRoom}
+                showWiring={showWiring}
+              />
               <TrackScene
                 layout={layout}
                 trackSystem={trackSystem}
                 selectedItemIds={selectedItemIds}
                 onItemClick={handleItemClick}
+                showEndpoints={showEndpoints}
               />
               {showLabels && (
                 <TrackLabels
@@ -383,16 +365,13 @@ export default function Canvas3D({
       </Canvas>
 
       <div className="absolute top-3 left-3 flex items-center gap-2">
-        <button
-          onClick={() => setShowLabels((value) => !value)}
-          className={`rounded px-2 py-1 text-xs ${
-            showLabels
-              ? 'bg-sky-600 text-white'
-              : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
-          }`}
-        >
-          Labels
-        </button>
+        <ViewToggle label="Labels" active={showLabels} onChange={setShowLabels} />
+        <ViewToggle label="Endpoints" active={showEndpoints} onChange={setShowEndpoints} />
+        <ViewToggle label="Night" active={night} onChange={setNight} />
+        {layout?.wiring && layout.wiring.devices.length > 0 && (
+          <ViewToggle label="Wiring" active={showWiring} onChange={setWiringChoice} />
+        )}
+        {hasRoom && <ViewToggle label="Room" active={showRoom} onChange={setShowRoom} />}
         <button
           onClick={() => setFitVersion((value) => value + 1)}
           className="rounded bg-slate-800/80 px-2 py-1 text-xs text-slate-300 hover:bg-slate-700"

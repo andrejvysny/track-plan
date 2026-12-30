@@ -14,6 +14,7 @@ import {
   ENDPOINT_CIRCLE_RADIUS,
   ENDPOINT_VECTOR_LENGTH_MM,
 } from '../../../constants/layout';
+import { TrackRails } from '../illustrated/IllustratedTrack';
 
 type WorldTransformPreview = {
   x: number;
@@ -41,6 +42,8 @@ export type TrackItemRendererProps = {
   isSelected: boolean;
   showColors: boolean;
   debugMode: boolean;
+  /** Realistic sleepers and rails instead of the coloured planning strip */
+  illustrated?: boolean;
   selectedEndpoints: EndpointRef[];
   isEndpointConnected: (itemId: string, connectorKey: ConnectorKey) => boolean;
   onItemPointerDown: (
@@ -60,6 +63,7 @@ export const TrackItemRenderer = memo(function TrackItemRenderer({
   isSelected,
   showColors,
   debugMode,
+  illustrated = false,
   selectedEndpoints,
   isEndpointConnected,
   onItemPointerDown,
@@ -81,6 +85,29 @@ export const TrackItemRenderer = memo(function TrackItemRenderer({
   const labelOffsetPoint = rotatePointLocal(0, -LABEL_OFFSET_MM, transform.rotationDeg);
   const labelX = transform.x + rotatedLabelAnchor.x + labelOffsetPoint.x;
   const labelY = transform.y + rotatedLabelAnchor.y + labelOffsetPoint.y;
+
+  if (illustrated) {
+    return (
+      <g
+        data-track-item={item.id}
+        transform={`translate(${transform.x} ${transform.y}) rotate(${transform.rotationDeg})`}
+        onPointerDown={(event) => onItemPointerDown(event, item.id, transform)}
+      >
+        <path d={pathD} fill="none" stroke="transparent" strokeWidth={TRACK_STROKE_WIDTH_MM} />
+        <TrackRails pathD={pathD} />
+        {isSelected && (
+          <path
+            d={pathD}
+            fill="none"
+            stroke={SELECTED_TRACK_BORDER_COLOR}
+            strokeWidth={TRACK_STROKE_WIDTH_MM}
+            opacity={0.5}
+            pointerEvents="none"
+          />
+        )}
+      </g>
+    );
+  }
 
   return (
     <g>

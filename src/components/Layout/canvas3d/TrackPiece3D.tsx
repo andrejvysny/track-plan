@@ -3,26 +3,29 @@ import * as THREE from 'three';
 import { Html } from '@react-three/drei';
 import type { PlacedItem } from '../../../types/layout';
 import type { TrackComponentDefinition } from '../../../types/trackSystem';
-import { getCachedTrackGeometry } from '../../../geometry/trackGeometryCache3D';
+import {
+  buildPickGeometries,
+  buildRailGeometry,
+  getCachedTrackGeometry,
+} from '../../../geometry/trackGeometryCache3D';
 import { applyElevationToCurves } from '../../../geometry/trackGeometry3D';
 import { toRad } from '../../../geometry/geometryUtils';
 
 // Shared materials (created once)
 const railMaterial = new THREE.MeshStandardMaterial({
-  color: 0x888888,
-  metalness: 0.8,
+  vertexColors: true,
+  metalness: 0.45,
   roughness: 0.35,
+  side: THREE.DoubleSide,
 });
 
 const selectedRailMaterial = new THREE.MeshStandardMaterial({
-  color: 0x8f98a3,
-  metalness: 0.8,
-  roughness: 0.3,
+  color: 0x38bdf8,
+  roughness: 0.4,
   emissive: 0x0ea5e9,
-  emissiveIntensity: 0.55,
+  emissiveIntensity: 0.9,
+  side: THREE.DoubleSide,
 });
-
-const RAIL_RADIUS_MM = 1.5;
 
 interface TrackPiece3DProps {
   item: PlacedItem;
@@ -48,21 +51,19 @@ export function TrackPiece3D({ item, componentDef, isSelected, onClick }: TrackP
       Object.values(connectorElevationsMm).some((value) => Math.abs(value) > 1e-6);
 
     if (!hasElevation) {
-      return { geometries: cached.railGeometries, generated: false };
+      return {
+        rails: cached.railGeometry,
+        pick: cached.pickGeometries,
+        generated: false,
+      };
     }
 
     const elevated = applyElevationToCurves(cached.curves, connectorElevationsMm);
-    const geometries = elevated
-      .map((curve) => {
-        const tubularSegments = Math.max(8, Math.ceil(curve.lengthMm / 5));
-        return [
-          new THREE.TubeGeometry(curve.leftRail, tubularSegments, RAIL_RADIUS_MM, 6, false),
-          new THREE.TubeGeometry(curve.rightRail, tubularSegments, RAIL_RADIUS_MM, 6, false),
-        ];
-      })
-      .flat();
-
-    return { geometries, generated: true };
+    return {
+      rails: buildRailGeometry(elevated),
+      pick: buildPickGeometries(elevated),
+      generated: true,
+    };
   }, [componentDef, item.connectorElevationsMm]);
 
   useEffect(() => {
@@ -70,7 +71,7 @@ export function TrackPiece3D({ item, componentDef, isSelected, onClick }: TrackP
       if (!railResult.generated) {
         return;
       }
-      for (const geometry of railResult.geometries) {
+      for (const geometry of [railResult.rails, ...railResult.pick]) {
         geometry.dispose();
       }
     };
@@ -119,12 +120,15 @@ export function TrackPiece3D({ item, componentDef, isSelected, onClick }: TrackP
       rotation={[0, -toRad(item.rotationDeg), 0]}
       onClick={handleClick}
     >
-      {railResult.geometries.map((geometry, i) => (
-        <mesh
-          key={i}
-          geometry={geometry}
-          material={isSelected ? selectedRailMaterial : railMaterial}
-        />
+      <mesh
+        geometry={railResult.rails}
+        material={isSelected ? selectedRailMaterial : railMaterial}
+        castShadow
+        receiveShadow
+      />
+      {/* Invisible meshes are not drawn but still receive pointer events. */}
+      {railResult.pick.map((geometry, i) => (
+        <mesh key={`pick-${i}`} geometry={geometry} visible={false} />
       ))}
       {gradeInfo.map((entry, index) => (
         <Html

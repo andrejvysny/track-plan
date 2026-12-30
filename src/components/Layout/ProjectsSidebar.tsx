@@ -5,6 +5,7 @@ interface ProjectsSidebarProps {
   activeProjectId: string | null
   onSelectProject: (id: string) => void
   onCreateProject: () => void
+  onCreateExample: () => void
   onRenameProject: (id: string) => void
   onDeleteProject: (id: string) => void
 }
@@ -14,6 +15,7 @@ export function ProjectsSidebar({
   activeProjectId,
   onSelectProject,
   onCreateProject,
+  onCreateExample,
   onRenameProject,
   onDeleteProject,
 }: ProjectsSidebarProps) {
@@ -27,6 +29,14 @@ export function ProjectsSidebar({
           className="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-900/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500/60"
         >
           New
+        </button>
+        <button
+          type="button"
+          onClick={onCreateExample}
+          title="Add an illustrated example plan"
+          className="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-900/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500/60"
+        >
+          Example
         </button>
       </header>
 

@@ -16,8 +16,11 @@ import type {
   TrackComponentDefinition,
   TrackComponentType,
   TrackSystemDefinition,
-  Vec2,
 } from '../types/trackSystem';
+import type { OutlinePoint } from '../types/scenery';
+import { validateScenery } from './sceneryValidation';
+import { validateWiring } from './wiringValidation';
+import { syncWiring } from './wiringTargets';
 import { cloneLayoutState } from './cloneLayout';
 
 const EXPORT_VERSION = 2;
@@ -175,6 +178,8 @@ function validateLayout(
     : [];
 
   const basePlane = validateBasePlane(raw.basePlane);
+  const scenery = validateScenery(raw.scenery);
+  const wiring = validateWiring(raw.wiring);
 
   const activeTrackSystemId =
     typeof raw.activeTrackSystemId === 'string' &&
@@ -189,9 +194,11 @@ function validateLayout(
     connections,
     shapes,
     ...(basePlane ? { basePlane } : {}),
+    ...(scenery.length > 0 ? { scenery } : {}),
+    ...(wiring ? { wiring } : {}),
   };
 
-  return { ok: true, layout };
+  return { ok: true, layout: syncWiring(layout) };
 }
 
 function validateBasePlane(candidate: unknown): BasePlane | undefined {
@@ -234,17 +241,26 @@ function validateBasePlaneBoard(candidate: unknown): BasePlaneBoard | null {
       width: raw.width,
       height: raw.height,
       rotationDeg: raw.rotationDeg,
+      ...(isFiniteNumber(raw.cornerRadiusMm) ? { cornerRadiusMm: raw.cornerRadiusMm } : {}),
     };
   }
 
   if (raw.kind === 'polygon') {
     if (!Array.isArray(raw.points)) return null;
     const points = raw.points.filter(
-      (p): p is Vec2 =>
+      (p): p is OutlinePoint =>
         Boolean(p) && typeof p === 'object' && isFiniteNumber(p.x) && isFiniteNumber(p.y)
     );
     if (points.length < 3) return null;
-    return { id: raw.id, kind: 'polygon', points: points.map((p) => ({ x: p.x, y: p.y })) };
+    return {
+      id: raw.id,
+      kind: 'polygon',
+      points: points.map((p) => ({
+        x: p.x,
+        y: p.y,
+        ...(isFiniteNumber(p.radiusMm) ? { radiusMm: p.radiusMm } : {}),
+      })),
+    };
   }
 
   return null;

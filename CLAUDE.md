@@ -26,7 +26,7 @@ No test framework. No pre-commit hooks. Validate changes manually via `npm run d
 App toggles `viewMode` `'2d' | '3d'` (TopToolbar button). The two canvases are independent renderers over the **same `LayoutState`**:
 
 - **2D — `Canvas.tsx`** (~2000 lines, SVG). The interaction surface: drag, snap, rotate, connect/disconnect endpoints, draw shapes, dimensions, grounding, debug overlay. Exposes a `CanvasHandle` imperative API (`rotateSelected`, `connect/disconnectSelectedEndpoints`, `deleteSelectedItem`, `addDimensionBetweenSelectedTracks`) via `forwardRef`/`useImperativeHandle`; App's toolbar buttons call through `canvasRef`. Rendering is split into `canvas/` subcomponents: `TrackItemRenderer`, `ShapeRenderer`, `DrawingPreview`.
-- **3D — `Canvas3D.tsx`** (`@react-three/fiber` + `@react-three/drei` + `three`), **lazy-loaded** behind `Suspense`. Read-mostly: orbit camera, click-to-select, plus the **elevation** editor (`ElevationPanel`). `frameloop="demand"`, DPR throttled during interaction, dev-only perf HUD. Subcomponents in `canvas3d/`: `TrackScene` → `TrackPiece3D` (per item) + `GlobalTies` + `ConnectionIndicators`; `Baseboard`, `TrackLabels`, `ElevationPanel`, `sceneBounds.ts` (camera-fit bounds).
+- **3D — `Canvas3D.tsx`** (`@react-three/fiber` + `@react-three/drei` + `three`), **lazy-loaded** behind `Suspense`. Read-mostly: orbit camera, click-to-select, plus the **elevation** editor (`ElevationPanel`). `frameloop="demand"`, DPR throttled during interaction, dev-only perf HUD. Subcomponents in `canvas3d/`: `LayoutScene` assembles the scene (see below); `TrackScene` → `TrackPiece3D` (per item) + `GlobalTies` + `ConnectionIndicators`; `TrackLabels`, `ElevationPanel`, `sceneBounds.ts` (camera-fit bounds).
 
 Endpoint connect/disconnect is **2D-only** (`canConnectEndpoints` etc. gate on `viewMode === '2d'`). Selection is shared across both views.
 
@@ -35,6 +35,33 @@ Endpoint connect/disconnect is **2D-only** (`canConnectEndpoints` etc. gate on `
 - **2D / data model: all coordinates in millimeters** (real H0 scale), SVG space `(x, y)`.
 - **3D derives geometry from the 2D SVG path.** `trackGeometry3D.ts` calls `getComponentGeometry(def).buildPathD()` to get the SVG `d` string, then `parseSvgPath()` re-parses `M`/`L`/`A` commands into 3D curves. There is **one source of geometry truth** (`trackGeometry.ts`); the 3D layer is a consumer, not a parallel implementation — change track shapes there.
 - **Axis mapping: SVG `(x, y)` → Three.js `(x, elevation, z)`.** SVG-Y becomes Three-**Z**; Three-**Y is up = elevation**. Rails are offset ±`HALF_GAUGE_MM` (8.25mm; H0 gauge 16.5mm) from the centerline.
+
+### Illustrated plan mode & scenery
+
+`illustrated` (App state, `PLAN` button) switches the 2D canvas from schematic to a scenic top-down plan; it is a render mode over the same `LayoutState`, not a third canvas. `LayoutState.scenery?: SceneryElement[]` (`types/scenery.ts`: `area | path | object`) is optional, so older projects stay valid, and it is only drawn in this mode.
+
+- `components/Layout/illustrated/` — pure SVG renderers without editor state. `exportIllustrated.tsx` (lazy) renders the same `IllustratedScene` with `renderToStaticMarkup` for SVG/PNG, so screen and export cannot diverge.
+- Layer order comes from `layerOf` (`utils/sceneryUtils.ts`): room, boards, ground (clipped to boards), track, rolling stock, tunnel covers, objects. Array order decides stacking within a layer.
+- Foliage and rocks are generated at render time from a PRNG seeded by element id (`geometry/scatter.ts`); only the outline is stored.
+- Editing lives in `canvas/useSceneryEditor.ts` and is active only while the sidebar's Scenery tab is open; tracks are inert then, and scenery is inert in the Tracks tab.
+- `geometry/trackPath2D.ts` is the three-free path parser/arc sampler shared by 2D ballast/rails and the 3D view.
+- New kinds of terrain or objects are added in `constants/scenery.ts` plus the matching renderer. New persisted fields also need a check in `utils/sceneryValidation.ts`, because import rebuilds layouts from a whitelist.
+
+### 3D scene
+
+- Heights share one datum in `constants/scene3d.ts` (tie top = 0, ground, rail top, floor); do not hard-code others.
+- The ground is the 2D plan artwork rasterised to a texture (`scenery/groundSvg.tsx`, `useGroundTexture.ts`), so terrain, roads and water match the plan. Hills rise over areas with `coversTracks` (`scenery/terrain.ts`, `heightAt`).
+- `scenery/objectModels.ts` is a typed registry with one model per `SceneryObjectType`; a new type does not compile without a model. Models are built with `ModelBuilder` and drawn through `Instances`.
+- Shadows are redrawn only when `contentKey` in `LayoutScene` changes; anything new that casts or hides a shadow belongs in that key.
+
+### Wiring
+
+`LayoutState.wiring?: { devices, wires }` (`types/wiring.ts`), optional like `scenery`. Shown and edited in the sidebar's Wiring tab, where tracks and scenery are inert.
+
+- `constants/wiring.ts` defines every device: role, accepted and supplied cable kinds, outputs, default current and capacity.
+- A load may have a `targetId` (scenery object or track). `syncWiring` (`utils/wiringTargets.ts`) keeps positions and links valid; it runs in the `UPDATE_LAYOUT` reducer and on import, so moving or deleting objects needs no wiring code.
+- `utils/wiringEditing.ts` holds the connection rules and bulk actions, `utils/wiringAnalysis.ts` the load, issue and cable calculations. Both are React-free and shared by 2D, 3D, CSV and the example.
+- `canvas/useWiringEditor.ts` has the same pointer API as the scenery editor. In 3D at night, once any device exists only powered lights are lit (`poweredTargets`).
 
 ### Elevation
 

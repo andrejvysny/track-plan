@@ -4,6 +4,7 @@ import type { LayoutState } from '../types/layout';
 import { createNewProject } from '../types/project';
 import { createDefaultLayoutState } from './layoutState';
 import { cloneLayoutState } from '../utils/cloneLayout';
+import { syncWiring } from '../utils/wiringTargets';
 import type { ProjectImportData } from '../utils/projectSerialization';
 
 export interface ProjectsState {
@@ -75,7 +76,7 @@ function reducer(state: CombinedState, action: Action): CombinedState {
           p.id === activeId
             ? {
                 ...p,
-                layout: action.updater(p.layout),
+                layout: syncWiring(action.updater(p.layout)),
                 updatedAt: new Date().toISOString(),
               }
             : p

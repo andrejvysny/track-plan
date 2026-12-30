@@ -67,10 +67,27 @@ import {
   lineEndpoints,
   lineLength,
 } from '../../utils/shapeGeometry';
+import { isTypingTarget } from '../../utils/keyboard';
 import { generateId } from '../../utils/idGenerator';
 import { TrackItemRenderer } from './canvas/TrackItemRenderer';
 import { ShapeRenderer } from './canvas/ShapeRenderer';
+import { useSceneryEditor } from './canvas/useSceneryEditor';
+import { DraftOverlay, OutlineHandles, SelectionOverlay } from './canvas/SceneryOverlay';
+import { CornerNumbers, PolygonBoardInspector, SceneryInspector } from './canvas/SceneryInspector';
+import { BoardOutlines, IllustratedBoards } from './illustrated/IllustratedBoards';
+import { TrackBallast } from './illustrated/IllustratedTrack';
+import { PlanAnnotation } from './illustrated/PlanAnnotation';
+import { SceneryLayer } from './illustrated/SceneryLayer';
+import type { SceneryObjectType, SceneryTool } from '../../types/scenery';
+import { OBJECT_DEFINITIONS } from '../../constants/scenery';
+import { snapPoseToTrack, trackSegments } from '../../geometry/trackSnap';
+import { layoutBounds } from '../../utils/layoutBounds';
 import { DrawingPreview } from './canvas/DrawingPreview';
+import { useWiringEditor } from './canvas/useWiringEditor';
+import { WiringDraft, WiringLayer } from './canvas/WiringLayer';
+import { WiringInspector } from './canvas/WiringInspector';
+import { WIRING_DEVICES } from '../../constants/wiring';
+import type { WiringDeviceType, WiringSelection, WiringTool } from '../../types/wiring';
 
 type CanvasProps = {
   layout: LayoutState | null;
@@ -81,8 +98,18 @@ type CanvasProps = {
   debugMode?: boolean;
   showColors?: boolean;
   drawingTool?: DrawingTool | null;
-  undo: () => void;
-  redo: () => void;
+  /** Realistic plan rendering instead of the coloured schematic */
+  illustrated?: boolean;
+  /** Scenery is selectable and editable; tracks are inert meanwhile */
+  sceneryMode?: boolean;
+  sceneryTool?: SceneryTool | null;
+  onSceneryToolDone: () => void;
+  /** Wiring is visible and editable; tracks and scenery are inert meanwhile */
+  wiringMode?: boolean;
+  wiringTool?: WiringTool | null;
+  wiringSelection?: WiringSelection | null;
+  onWiringSelect: (selection: WiringSelection | null) => void;
+  onWiringToolDone: () => void;
 };
 
 export interface CanvasHandle {
@@ -91,6 +118,7 @@ export interface CanvasHandle {
   rotateSelected(deltaDeg: number): void;
   deleteSelectedItem(): void;
   addDimensionBetweenSelectedTracks(type?: 'center' | 'inner' | 'outer'): boolean;
+  fitView(): void;
 }
 
 type DragPreview = WorldTransform;
@@ -118,12 +146,19 @@ const computeTextDimensions = (dx: number, dy: number, enforceSquare: boolean) =
   return { width, height };
 };
 
+const BOARD_CLIP_ID = 'canvas-boards';
+const PLAN_INK = '#1b1b1b';
+const MIN_CAMERA_SCALE = 0.08;
+const MAX_CAMERA_SCALE = 4;
+/** Typical on-screen height of the canvas, used to size edit handles */
+const NOMINAL_CANVAS_PX = 900;
+
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 
 const translateBoard = (board: BasePlaneBoard, dx: number, dy: number): BasePlaneBoard =>
   board.kind === 'rect'
     ? { ...board, x: board.x + dx, y: board.y + dy }
-    : { ...board, points: board.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) };
+    : { ...board, points: board.points.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy })) };
 
 /** Constrain p to a horizontal/vertical (90°) offset from `last` — for ortho corners. */
 const orthoConstrain = (last: Vec2, p: Vec2): Vec2 =>
@@ -194,8 +229,15 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
     debugMode = false,
     showColors = true,
     drawingTool = null,
-    undo,
-    redo,
+    illustrated = false,
+    sceneryMode = false,
+    wiringMode = false,
+    wiringTool = null,
+    wiringSelection = null,
+    onWiringSelect,
+    onWiringToolDone,
+    sceneryTool = null,
+    onSceneryToolDone,
   },
   ref
 ) {
@@ -569,6 +611,57 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
     },
     [geometryCache, layout]
   );
+
+  const sceneryTrackSegments = useMemo(
+    () => (sceneryMode ? trackSegments(layout?.placedItems ?? [], geometryCache) : []),
+    [geometryCache, layout?.placedItems, sceneryMode]
+  );
+  const snapToTrack = useCallback(
+    (pose: WorldTransform) => snapPoseToTrack(pose, sceneryTrackSegments),
+    [sceneryTrackSegments]
+  );
+  const mmPerPx = viewHeight / NOMINAL_CANVAS_PX;
+  const scenery = useSceneryEditor({
+    layout,
+    tool: sceneryTool,
+    active: sceneryMode,
+    selectedBoardId,
+    mmPerPx,
+    onUpdateLayout,
+    onToolDone: onSceneryToolDone,
+    snapPoint: snapSketchPoint,
+    snapToTrack,
+  });
+  const wiringEditor = useWiringEditor({
+    layout,
+    active: wiringMode,
+    tool: wiringTool,
+    selection: wiringSelection,
+    mmPerPx,
+    onSelect: onWiringSelect,
+    onUpdateLayout,
+    onToolDone: onWiringToolDone,
+  });
+  const planEditor = wiringMode ? wiringEditor : scenery;
+
+  const fitView = useCallback(() => {
+    const bounds = layout && trackSystem ? layoutBounds(layout, trackSystem) : null;
+    const rect = svgRef.current?.getBoundingClientRect();
+    if (!bounds || !rect) return;
+    // The square viewBox maps onto the shorter canvas side; the longer side shows more.
+    const shortSide = Math.min(rect.width, rect.height);
+    const needed = Math.max(
+      ((bounds.maxX - bounds.minX) * shortSide) / rect.width,
+      ((bounds.maxY - bounds.minY) * shortSide) / rect.height
+    );
+    const scale = clamp(VIEWPORT_SIZE / (needed * 1.08), MIN_CAMERA_SCALE, MAX_CAMERA_SCALE);
+    const view = VIEWPORT_SIZE / scale;
+    setCamera({
+      scale,
+      x: (bounds.minX + bounds.maxX - view) / 2,
+      y: (bounds.minY + bounds.maxY - view) / 2,
+    });
+  }, [layout, trackSystem]);
 
   // Snap a dragged board's translation so its edges align/abut other boards' edges
   // (axis-aligned bounding edges) when within BOARD_SNAP_DISTANCE_MM.
@@ -1399,6 +1492,22 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
       finishTextEditing(true);
     }
 
+    const sceneryPoint = clientPointToWorld({ x: event.clientX, y: event.clientY });
+    if (sceneryPoint && !drawingTool) {
+      const result = planEditor.handlePointerDown(event, { x: sceneryPoint.x, y: sceneryPoint.y });
+      if (result !== 'ignored') {
+        event.preventDefault();
+        capturePointer(event.pointerId);
+        if (result !== 'handled') clearSelections();
+        if (result === 'pan') {
+          setIsPanning(true);
+          lastPointerRef.current = { x: event.clientX, y: event.clientY };
+        }
+        return;
+      }
+      planEditor.clearSelection();
+    }
+
     // Check if click is on an endpoint circle (handled by endpoint circle's onPointerDown)
     const targetElement = event.target instanceof Element ? event.target : null;
     if (targetElement?.tagName === 'circle' && targetElement.closest('g[data-track-item]')) {
@@ -1460,7 +1569,7 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
     // Fallback: check for nearby endpoints if not clicking on a circle
     // This handles cases where the endpoint circle might not be clickable
     const worldPoint = clientPointToWorld({ x: event.clientX, y: event.clientY });
-    if (worldPoint && !drawingTool) {
+    if (worldPoint && !drawingTool && !sceneryMode && !wiringMode) {
       const nearest = findNearestEndpoint(worldPoint);
       if (nearest && nearest.distance <= ENDPOINT_CLICK_DISTANCE_MM) {
         const additive = event.shiftKey;
@@ -1553,6 +1662,11 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
   };
 
   const handlePointerMove = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (!isPanning && !drawingTool) {
+      const world = clientPointToWorld({ x: event.clientX, y: event.clientY });
+      if (world && planEditor.handlePointerMove(event, { x: world.x, y: world.y })) return;
+    }
+
     // Polygon rubber-band (click-based, so not gated on isDrawing). Shift = 90° corner.
     if (drawingTool === 'basePlanePolygon' && polygonPoints.length > 0) {
       const worldPoint = clientPointToWorld({ x: event.clientX, y: event.clientY });
@@ -1689,37 +1803,32 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
     if (event.ctrlKey || event.metaKey) {
       // ZOOM toward cursor (pinch-to-zoom / Ctrl+wheel)
       const rect = svg.getBoundingClientRect();
-      const pointerX = event.clientX - rect.left;
-      const pointerY = event.clientY - rect.top;
+      // The square viewBox is centred in the canvas and scaled to its shorter side.
+      const shortSide = Math.min(rect.width, rect.height);
+      const fractionX = (event.clientX - rect.left - (rect.width - shortSide) / 2) / shortSide;
+      const fractionY = (event.clientY - rect.top - (rect.height - shortSide) / 2) / shortSide;
       const clampedDelta = Math.max(-50, Math.min(50, deltaY));
 
       setCamera((prev) => {
-        const currentViewWidth = VIEWPORT_SIZE / prev.scale;
-        const currentViewHeight = VIEWPORT_SIZE / prev.scale;
-        const worldX = prev.x + (pointerX / rect.width) * currentViewWidth;
-        const worldY = prev.y + (pointerY / rect.height) * currentViewHeight;
-        const scaleFactor = Math.exp(-clampedDelta / 100);
-        const nextScale = Math.min(4, Math.max(0.35, prev.scale * scaleFactor));
-        const nextViewWidth = VIEWPORT_SIZE / nextScale;
-        const nextViewHeight = VIEWPORT_SIZE / nextScale;
-
+        const nextScale = clamp(
+          prev.scale * Math.exp(-clampedDelta / 100),
+          MIN_CAMERA_SCALE,
+          MAX_CAMERA_SCALE
+        );
+        const shrink = VIEWPORT_SIZE / prev.scale - VIEWPORT_SIZE / nextScale;
         return {
           scale: nextScale,
-          x: worldX - (pointerX / rect.width) * nextViewWidth,
-          y: worldY - (pointerY / rect.height) * nextViewHeight,
+          x: prev.x + fractionX * shrink,
+          y: prev.y + fractionY * shrink,
         };
       });
     } else {
       // PAN (two-finger scroll / plain wheel)
       const rect = svg.getBoundingClientRect();
+      const shortSide = Math.min(rect.width, rect.height);
       setCamera((prev) => {
-        const currentViewWidth = VIEWPORT_SIZE / prev.scale;
-        const currentViewHeight = VIEWPORT_SIZE / prev.scale;
-        return {
-          ...prev,
-          x: prev.x + (deltaX / rect.width) * currentViewWidth,
-          y: prev.y + (deltaY / rect.height) * currentViewHeight,
-        };
+        const mmPerPixel = VIEWPORT_SIZE / prev.scale / shortSide;
+        return { ...prev, x: prev.x + deltaX * mmPerPixel, y: prev.y + deltaY * mmPerPixel };
       });
     }
   }, []);
@@ -1740,11 +1849,24 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
       type: string;
       trackSystemId: string;
       componentId: string;
+      objectType?: SceneryObjectType;
+      deviceType?: WiringDeviceType;
     };
-    if (data.type !== 'track-component' || data.trackSystemId !== trackSystem.id) return;
-
     const worldPoint = clientPointToWorld({ x: event.clientX, y: event.clientY });
     if (!worldPoint) return;
+    if (data.type === 'scenery-object') {
+      if (data.objectType && data.objectType in OBJECT_DEFINITIONS) {
+        scenery.placeObject(data.objectType, worldPoint);
+      }
+      return;
+    }
+    if (data.type === 'wiring-device') {
+      if (data.deviceType && data.deviceType in WIRING_DEVICES) {
+        wiringEditor.placeDevice(data.deviceType, worldPoint);
+      }
+      return;
+    }
+    if (data.type !== 'track-component' || data.trackSystemId !== trackSystem.id) return;
 
     onUpdateLayout((previous) => ({
       ...previous,
@@ -2035,8 +2157,8 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
 
   // Post-edit: set an exact width/height on a selected rectangular board.
   const setBoardRectSize = useCallback(
-    (boardId: string, dim: 'width' | 'height', value: number) => {
-      if (!Number.isFinite(value) || value <= 0) return;
+    (boardId: string, dim: 'width' | 'height' | 'cornerRadiusMm', value: number) => {
+      if (!Number.isFinite(value) || value < 0 || (value === 0 && dim !== 'cornerRadiusMm')) return;
       onUpdateLayout((previous) => {
         if (!previous.basePlane) return previous;
         return {
@@ -2191,6 +2313,7 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
       disconnectSelectedEndpoints,
       rotateSelected,
       deleteSelectedItem,
+      fitView,
       addDimensionBetweenSelectedTracks(type: 'center' | 'inner' | 'outer' = 'center') {
         if (!layout || !trackSystem) return false;
         const itemCandidates =
@@ -2276,6 +2399,7 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
       connectSelectedEndpoints,
       deleteSelectedItem,
       disconnectSelectedEndpoints,
+      fitView,
       rotateSelected,
       layout,
       onUpdateLayout,
@@ -2287,47 +2411,11 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
     ]
   );
 
-  const undoRef = useRef(undo);
-  const redoRef = useRef(redo);
-
-  useEffect(() => {
-    undoRef.current = undo;
-  }, [undo]);
-
-  useEffect(() => {
-    redoRef.current = redo;
-  }, [redo]);
-
   useEffect(() => {
     const handleKey = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target) {
-        const tag = target.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
-          return;
-        }
-      }
-
-      const isUndoShortcut =
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        event.key.toLowerCase() === 'z' &&
-        !event.shiftKey;
-      const isRedoShortcut =
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        event.key.toLowerCase() === 'z' &&
-        event.shiftKey;
-      if (isUndoShortcut) {
-        event.preventDefault();
-        undoRef.current();
-        return;
-      }
-      if (isRedoShortcut) {
-        event.preventDefault();
-        redoRef.current();
-        return;
-      }
+      // Undo/redo and other modified shortcuts are handled by App or the browser.
+      // While wiring, keys act on devices and cables only.
+      if (wiringMode || isTypingTarget(event.target) || event.metaKey || event.ctrlKey) return;
 
       if (event.key.toLowerCase() === 'r') {
         if (selectedItemIds.size === 0 && !selectedShapeId) return;
@@ -2352,19 +2440,14 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
     selectedItemIds,
     selectedShapeId,
     selectedBoardId,
+    wiringMode,
   ]);
 
   // CAD-style keyboard while drawing: type an exact dimension, Tab between
   // width/height, Enter commits, Escape cancels. Polygon: Enter closes, Escape cancels.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target) {
-        const tag = target.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
-          return;
-        }
-      }
+      if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey) return;
       const drawingActive =
         isDrawing &&
         (drawingTool === 'line' || drawingTool === 'rectangle' || drawingTool === 'basePlaneRect');
@@ -2439,13 +2522,16 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
     addPolygonVertexAtLength,
   ]);
 
+  // The SVG only exists while a project is open, so listeners re-attach with it.
+  const hasCanvas = Boolean(layout && trackSystem);
+
   // Native non-passive wheel listener (React onWheel is passive, can't preventDefault)
   useEffect(() => {
     const svg = svgRef.current;
     if (!svg) return;
     svg.addEventListener('wheel', handleWheel, { passive: false });
     return () => svg.removeEventListener('wheel', handleWheel);
-  }, [handleWheel]);
+  }, [handleWheel, hasCanvas]);
 
   // Prevent browser middle-click auto-scroll cursor
   useEffect(() => {
@@ -2456,7 +2542,7 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
     };
     svg.addEventListener('mousedown', preventMiddleClick);
     return () => svg.removeEventListener('mousedown', preventMiddleClick);
-  }, []);
+  }, [hasCanvas]);
 
   if (!layout || !trackSystem) {
     return (
@@ -2480,8 +2566,16 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
         )
       : undefined;
 
+  const boards = (layout.basePlane?.boards ?? []).map((board) => {
+    if (draggingBoardId === board.id && boardDragDelta) {
+      return translateBoard(board, boardDragDelta.x, boardDragDelta.y);
+    }
+    return scenery.selectedBoard?.id === board.id ? scenery.selectedBoard : board;
+  });
+  const clipPathId = boards.length > 0 ? BOARD_CLIP_ID : undefined;
+
   return (
-    <div className="canvas-container flex flex-1 flex-col bg-slate-900">
+    <div className="canvas-container flex min-w-0 flex-1 flex-col bg-slate-900">
       <div
         ref={canvasWrapperRef}
         className="canvas-wrapper relative flex h-full w-full overflow-hidden bg-slate-950 shadow-inner"
@@ -2515,78 +2609,146 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
             y={camera.y - viewHeight}
             width={viewWidth * 3}
             height={viewHeight * 3}
-            fill="url(#grid)"
+            fill={illustrated ? '#eceef0' : 'url(#grid)'}
           />
 
-          {/* Base-plane boards (the benchwork tracks sit on) */}
-          {layout.basePlane?.boards.map((board) => {
-            const selected = selectedBoardId === board.id;
-            const live =
-              draggingBoardId === board.id && boardDragDelta
-                ? translateBoard(board, boardDragDelta.x, boardDragDelta.y)
-                : board;
-            const d = boardPathD(live);
-            return (
-              <g key={board.id}>
-                {/* Filled body is grabbable anywhere so the whole board can be dragged */}
-                <path
-                  data-board={board.id}
-                  d={d}
-                  fill={selected ? 'rgba(96, 165, 250, 0.16)' : 'rgba(96, 165, 250, 0.07)'}
-                  stroke={selected ? '#93c5fd' : '#3b82f6'}
-                  strokeWidth={selected ? 3 : 2}
-                  strokeDasharray="14 8"
-                  style={{ cursor: 'move' }}
-                />
-              </g>
-            );
-          })}
+          {illustrated && (
+            <>
+              <SceneryLayer elements={scenery.elements} layer="room" interactive={sceneryMode} />
+              <IllustratedBoards boards={boards} clipPathId={BOARD_CLIP_ID} />
+              <SceneryLayer
+                elements={scenery.elements}
+                layer="ground"
+                clipPathId={clipPathId}
+                interactive={sceneryMode}
+              />
+              <BoardOutlines boards={boards} />
+            </>
+          )}
 
-          {layout.placedItems.map((item) => {
-            const component = componentMap.get(item.componentId);
-            const geometry = component ? geometryCache.get(component.id) : null;
-            if (!component || !geometry) return null;
+          {/* Base-plane boards (the benchwork tracks sit on) */}
+          {boards.map((board) => {
+            const selected = selectedBoardId === board.id;
+            // Schematic: the whole body is grabbable. Illustrated: only the outline is,
+            // so terrain on the board stays clickable.
+            const fill = selected ? 'rgba(96, 165, 250, 0.16)' : 'rgba(96, 165, 250, 0.07)';
+            const stroke = selected ? '#93c5fd' : '#3b82f6';
             return (
-              <TrackItemRenderer
-                key={item.id}
-                item={item}
-                component={component}
-                pathD={geometry.buildPathD()}
-                connectorEntries={listConnectorEntries(geometry)}
-                transform={getItemTransform(item)}
-                isSelected={selectedItemIds.has(item.id)}
-                showColors={showColors}
-                debugMode={debugMode}
-                selectedEndpoints={selectedEndpoints}
-                isEndpointConnected={isEndpointConnected}
-                onItemPointerDown={handleItemPointerDown}
-                onEndpointPointerDown={(endpoint, additive) =>
-                  updateEndpointSelection(endpoint, additive)
-                }
+              <path
+                key={board.id}
+                data-board={board.id}
+                d={boardPathD(board)}
+                fill={illustrated ? 'none' : fill}
+                stroke={illustrated && !selected ? 'transparent' : stroke}
+                strokeWidth={illustrated ? 10 * mmPerPx : selected ? 3 : 2}
+                strokeOpacity={illustrated ? 0.6 : 1}
+                strokeDasharray={illustrated ? undefined : '14 8'}
+                pointerEvents={illustrated ? 'stroke' : undefined}
+                style={{ cursor: 'move' }}
               />
             );
           })}
 
-          {/* Render shapes */}
-          {layout.shapes.map((shape) => (
-            <ShapeRenderer
-              key={shape.id}
-              shape={shape}
-              isSelected={selectedShapeId === shape.id}
-              isDragging={draggingShapeId === shape.id}
-              dragPreview={dragPreview}
-              editingTextId={editingTextId}
-              editingTextValue={editingTextValue}
-              textInputRef={textInputRef}
-              onTextInput={setEditingTextValue}
-              onTextKeyDown={handleTextInputKeyDown}
-              onTextBlur={() => finishTextEditing(true)}
-              onTextDoubleClick={(textShape) => startTextEditing(textShape, false)}
-            />
-          ))}
+          {illustrated &&
+            layout.placedItems.map((item) => {
+              const geometry = geometryCache.get(item.componentId);
+              if (!geometry) return null;
+              const { x, y, rotationDeg } = getItemTransform(item);
+              return (
+                <g
+                  key={item.id}
+                  transform={`translate(${x} ${y}) rotate(${rotationDeg})`}
+                  pointerEvents="none"
+                >
+                  <TrackBallast pathD={geometry.buildPathD()} />
+                </g>
+              );
+            })}
+
+          <g pointerEvents={sceneryMode || wiringMode ? 'none' : undefined}>
+            {layout.placedItems.map((item) => {
+              const component = componentMap.get(item.componentId);
+              const geometry = component ? geometryCache.get(component.id) : null;
+              if (!component || !geometry) return null;
+              return (
+                <TrackItemRenderer
+                  key={item.id}
+                  item={item}
+                  component={component}
+                  pathD={geometry.buildPathD()}
+                  connectorEntries={listConnectorEntries(geometry)}
+                  transform={getItemTransform(item)}
+                  isSelected={selectedItemIds.has(item.id)}
+                  showColors={showColors}
+                  debugMode={debugMode}
+                  illustrated={illustrated}
+                  selectedEndpoints={selectedEndpoints}
+                  isEndpointConnected={isEndpointConnected}
+                  onItemPointerDown={handleItemPointerDown}
+                  onEndpointPointerDown={(endpoint, additive) =>
+                    updateEndpointSelection(endpoint, additive)
+                  }
+                />
+              );
+            })}
+          </g>
+
+          {illustrated && (
+            <>
+              <SceneryLayer
+                elements={scenery.elements}
+                layer="rollingStock"
+                interactive={sceneryMode}
+              />
+              <SceneryLayer
+                elements={scenery.elements}
+                layer="cover"
+                clipPathId={clipPathId}
+                interactive={sceneryMode}
+              />
+              <SceneryLayer elements={scenery.elements} layer="objects" interactive={sceneryMode} />
+              {layout.shapes.map((shape) => {
+                if (shape.type === 'text') return null;
+                const live =
+                  draggingShapeId === shape.id && dragPreview
+                    ? { ...shape, ...dragPreview }
+                    : shape;
+                return (
+                  <g key={shape.id} data-shape={shape.id} style={{ cursor: 'pointer' }}>
+                    <PlanAnnotation
+                      shape={live}
+                      ink={selectedShapeId === shape.id ? '#2563eb' : PLAN_INK}
+                    />
+                  </g>
+                );
+              })}
+            </>
+          )}
+
+          {/* Render shapes (text stays editable in both styles) */}
+          {layout.shapes.map((shape) =>
+            illustrated && shape.type !== 'text' ? null : (
+              <ShapeRenderer
+                key={shape.id}
+                shape={shape}
+                ink={illustrated ? PLAN_INK : undefined}
+                isSelected={selectedShapeId === shape.id}
+                isDragging={draggingShapeId === shape.id}
+                dragPreview={dragPreview}
+                editingTextId={editingTextId}
+                editingTextValue={editingTextValue}
+                textInputRef={textInputRef}
+                onTextInput={setEditingTextValue}
+                onTextKeyDown={handleTextInputKeyDown}
+                onTextBlur={() => finishTextEditing(true)}
+                onTextDoubleClick={(textShape) => startTextEditing(textShape, false)}
+              />
+            )
+          )}
 
           {/* Off-board warning rings for tracks outside the base plane */}
-          {offBoardItemIds.size > 0 &&
+          {!illustrated &&
+            offBoardItemIds.size > 0 &&
             layout.placedItems.map((item) => {
               if (!offBoardItemIds.has(item.id)) return null;
               const t = getItemTransform(item);
@@ -2659,6 +2821,45 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
             />
           )}
 
+          {scenery.selected && <SelectionOverlay element={scenery.selected} mmPerPx={mmPerPx} />}
+          {scenery.selectedBoard && !drawingTool && !sceneryTool && (
+            <>
+              <OutlineHandles
+                owner="board"
+                points={scenery.selectedBoard.points}
+                closed
+                mmPerPx={mmPerPx}
+              />
+              <CornerNumbers board={scenery.selectedBoard} mmPerPx={mmPerPx} />
+            </>
+          )}
+          {sceneryTool && (
+            <DraftOverlay
+              tool={sceneryTool}
+              points={scenery.draftPoints}
+              cursor={scenery.cursor}
+              ghost={scenery.ghost}
+              mmPerPx={mmPerPx}
+            />
+          )}
+
+          {wiringMode && (
+            <>
+              <WiringLayer
+                wiring={wiringEditor.wiring}
+                selection={wiringSelection}
+                mmPerPx={mmPerPx}
+              />
+              <WiringDraft
+                wiring={wiringEditor.wiring}
+                draft={wiringEditor.draft}
+                cursor={wiringEditor.cursor}
+                ghost={wiringEditor.ghost}
+                mmPerPx={mmPerPx}
+              />
+            </>
+          )}
+
           {/* Snap indicator */}
           {drawSnapHit && (
             <g pointerEvents="none">
@@ -2674,6 +2875,68 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
             </g>
           )}
         </svg>
+
+        <button
+          type="button"
+          onClick={fitView}
+          title="Fit the whole plan into view"
+          className="absolute bottom-3 left-3 rounded border border-slate-700 bg-slate-900/90 px-2 py-1 text-xs text-slate-100 hover:border-slate-500"
+        >
+          Fit
+        </button>
+
+        {sceneryTool && (
+          <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded border border-green-500/60 bg-slate-900/90 px-3 py-1 text-xs text-slate-100">
+            {sceneryTool.kind === 'object'
+              ? 'Click to place · R rotates · Esc finishes'
+              : 'Drag freehand, or click points · Shift = 90° · Enter finishes · Backspace removes a point · Esc cancels'}
+          </div>
+        )}
+
+        {wiringMode && wiringTool && (
+          <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded border border-sky-500/60 bg-slate-900/90 px-3 py-1 text-xs text-slate-100">
+            {wiringEditor.message ? (
+              <span className="text-orange-300">{wiringEditor.message}</span>
+            ) : wiringTool.kind === 'device' ? (
+              'Click to place · Esc finishes'
+            ) : wiringEditor.draft ? (
+              'Click a second device to connect · click empty space for a bend · Esc cancels'
+            ) : (
+              'Click the first device · Esc finishes'
+            )}
+          </div>
+        )}
+
+        {wiringMode && wiringSelection && !wiringTool && (
+          <WiringInspector
+            key={wiringSelection.id}
+            wiring={wiringEditor.wiring}
+            selection={wiringSelection}
+            targets={wiringEditor.targets}
+            onChangeDevice={wiringEditor.updateDevice}
+            onSelect={onWiringSelect}
+            onDelete={wiringEditor.deleteSelected}
+          />
+        )}
+
+        {scenery.selected && !sceneryTool && (
+          <SceneryInspector
+            key={scenery.selected.id}
+            element={scenery.selected}
+            onChange={scenery.updateElement}
+            onDuplicate={scenery.duplicateSelected}
+            onRestack={scenery.restackSelected}
+            onDelete={scenery.deleteSelected}
+          />
+        )}
+
+        {scenery.selectedBoard && !drawingTool && (
+          <PolygonBoardInspector
+            key={scenery.selectedBoard.id}
+            board={scenery.selectedBoard}
+            onChange={(points) => scenery.updateBoardPoints(selectedBoardId ?? '', points)}
+          />
+        )}
 
         {/* CAD numeric-entry / hint HUD */}
         {isDrawing &&
@@ -2810,6 +3073,25 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
                   parseFloat(event.currentTarget.value)
                 )
               }
+              className="w-20 rounded border border-slate-700 bg-slate-800 px-1 py-0.5 text-slate-100"
+            />
+            <span>R</span>
+            <input
+              key={`${selectedRectBoard.id}-r`}
+              type="number"
+              step="10"
+              min="0"
+              title="Corner radius"
+              defaultValue={selectedRectBoard.cornerRadiusMm ?? 0}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.currentTarget.blur();
+              }}
+              onBlur={(event) => {
+                const radius = parseFloat(event.currentTarget.value);
+                if (radius !== (selectedRectBoard.cornerRadiusMm ?? 0)) {
+                  setBoardRectSize(selectedRectBoard.id, 'cornerRadiusMm', radius);
+                }
+              }}
               className="w-20 rounded border border-slate-700 bg-slate-800 px-1 py-0.5 text-slate-100"
             />
             <span className="text-slate-400">mm</span>

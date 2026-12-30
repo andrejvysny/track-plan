@@ -1,4 +1,6 @@
-import type { EndpointRef, TrackSystemDefinition, Vec2 } from './trackSystem';
+import type { OutlinePoint, SceneryElement } from './scenery';
+import type { EndpointRef, TrackSystemDefinition } from './trackSystem';
+import type { LayoutWiring } from './wiring';
 
 export interface PlacedItem {
   /** Unique instance identifier (e.g. uuid) */
@@ -25,6 +27,10 @@ export interface LayoutState {
   shapes: CanvasShape[];
   /** User-drawn baseboard/benchwork that tracks are placed onto (drives the 3D baseboard) */
   basePlane?: BasePlane;
+  /** Terrain, roads, buildings and room furniture; array order is stacking order */
+  scenery?: SceneryElement[];
+  /** Electrical planning: supplies, control boards, lights and the cables between them */
+  wiring?: LayoutWiring;
 }
 
 /** A single benchwork board: a rectangle or an arbitrary closed polygon (mm). */
@@ -38,12 +44,13 @@ export type BasePlaneBoard =
       width: number;
       height: number;
       rotationDeg: number;
+      cornerRadiusMm?: number;
     }
   | {
       id: string;
       kind: 'polygon';
       /** Closed-loop vertices in mm (order matters; last connects back to first) */
-      points: Vec2[];
+      points: OutlinePoint[];
     };
 
 /** The base plane: a set of boards forming the table the layout sits on. */

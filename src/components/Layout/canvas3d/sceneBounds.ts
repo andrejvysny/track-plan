@@ -5,6 +5,8 @@ import { toRad } from '../../../geometry/geometryUtils';
 import { getCachedTrackGeometry } from '../../../geometry/trackGeometryCache3D';
 import { curveElevationEndpoints } from '../../../geometry/trackGeometry3D';
 import { boardVertices } from '../../../utils/shapeGeometry';
+import { isRoomElement, sceneryBounds } from '../../../utils/sceneryUtils';
+import { curvePoints } from './worldTrack';
 
 export interface SceneBounds3D {
   minX: number;
@@ -22,7 +24,8 @@ export interface SceneBounds3D {
 
 const MIN_SCENE_SIZE = 1000;
 const RAIL_RADIUS_MM = 1.5;
-const BOUNDS_PADDING_XZ = 320;
+const SCENERY_HEIGHT_MM = 120;
+const BOUNDS_PADDING_XZ = 200;
 const BOUNDS_PADDING_Y = 80;
 
 function emptyBounds(): SceneBounds3D {
@@ -71,24 +74,12 @@ function includePoint(bounds: RawBounds, x: number, y: number, z: number): void 
   bounds.maxZ = Math.max(bounds.maxZ, z);
 }
 
-function curvePoints(curve: THREE.Curve<THREE.Vector3>): THREE.Vector3[] {
-  if (curve instanceof THREE.LineCurve3) {
-    return [curve.v1, curve.v2];
-  }
-  if (curve instanceof THREE.CatmullRomCurve3) {
-    return curve.points;
-  }
-  return curve.getPoints(16);
-}
-
 export function computeSceneBounds(
   layout: LayoutState | null,
   componentMap: Map<string, TrackComponentDefinition>
 ): SceneBounds3D {
   const boards = layout?.basePlane?.boards ?? [];
-  if (!layout || (layout.placedItems.length === 0 && boards.length === 0)) {
-    return emptyBounds();
-  }
+  if (!layout) return emptyBounds();
 
   const raw = createRawBounds();
   const yAxis = new THREE.Vector3(0, 1, 0);
@@ -129,6 +120,15 @@ export function computeSceneBounds(
     for (const vertex of boardVertices(board)) {
       includePoint(raw, vertex.x, 0, vertex.y);
     }
+  }
+
+  // Terrain may overshoot the boards on purpose, so it only counts when there are none.
+  const scenery = layout.scenery ?? [];
+  for (const element of boards.length > 0 ? [] : scenery) {
+    if (isRoomElement(element)) continue;
+    const { minX, minY, maxX, maxY } = sceneryBounds(element);
+    includePoint(raw, minX, 0, minY);
+    includePoint(raw, maxX, SCENERY_HEIGHT_MM, maxY);
   }
 
   if (!Number.isFinite(raw.minX)) {

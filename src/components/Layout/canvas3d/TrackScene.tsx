@@ -10,9 +10,16 @@ interface TrackSceneProps {
   trackSystem: TrackSystemDefinition;
   selectedItemIds?: Set<string>;
   onItemClick?: (itemId: string) => void;
+  showEndpoints?: boolean;
 }
 
-export function TrackScene({ layout, trackSystem, selectedItemIds, onItemClick }: TrackSceneProps) {
+export function TrackScene({
+  layout,
+  trackSystem,
+  selectedItemIds,
+  onItemClick,
+  showEndpoints = false,
+}: TrackSceneProps) {
   const componentMap = useMemo(() => {
     const map = new Map<string, TrackComponentDefinition>();
     for (const comp of trackSystem.components) {
@@ -37,7 +44,7 @@ export function TrackScene({ layout, trackSystem, selectedItemIds, onItemClick }
         );
       })}
       <GlobalTies layout={layout} componentMap={componentMap} />
-      <ConnectionIndicators layout={layout} componentMap={componentMap} />
+      {showEndpoints && <ConnectionIndicators layout={layout} componentMap={componentMap} />}
     </group>
   );
 }

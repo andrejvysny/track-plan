@@ -1,5 +1,6 @@
 import type { BasePlaneBoard, CanvasLineShape } from '../types/layout';
 import type { CanvasDimensionShape } from '../types/layout';
+import { polylineD, roundCorners } from '../geometry/outline';
 import type { ConnectorKey, TrackConnector, Vec2 } from '../types/trackSystem';
 import type { ComponentGeometry } from '../types/trackSystem';
 
@@ -122,6 +123,14 @@ export const boardVertices = (board: BasePlaneBoard): Vec2[] => {
   });
 };
 
+/** Drawn outline of a board: the vertices with rounded corners sampled into arcs. */
+export const boardOutline = (board: BasePlaneBoard): Vec2[] =>
+  roundCorners(
+    board.kind === 'polygon'
+      ? board.points
+      : boardVertices(board).map((v) => ({ ...v, radiusMm: board.cornerRadiusMm }))
+  );
+
 /** Edges of a board as [from, to] pairs (closed loop). */
 export const boardEdges = (board: BasePlaneBoard): [Vec2, Vec2][] => {
   const verts = boardVertices(board);
@@ -144,7 +153,7 @@ export const pointInPolygon = (p: Vec2, pts: Vec2[]): boolean => {
 };
 
 export const pointInBoard = (p: Vec2, board: BasePlaneBoard): boolean =>
-  pointInPolygon(p, boardVertices(board));
+  pointInPolygon(p, boardOutline(board));
 
 export const pointInBoards = (p: Vec2, boards: BasePlaneBoard[]): boolean =>
   boards.some((board) => pointInBoard(p, board));
@@ -175,9 +184,4 @@ export const basePlaneBounds = (boards: BasePlaneBoard[]): Bounds2D | null => {
 };
 
 /** SVG path "d" for a board outline (closed). */
-export const boardPathD = (board: BasePlaneBoard): string => {
-  const verts = boardVertices(board);
-  if (verts.length === 0) return '';
-  const [first, ...rest] = verts;
-  return `M ${first.x} ${first.y} ${rest.map((v) => `L ${v.x} ${v.y}`).join(' ')} Z`;
-};
+export const boardPathD = (board: BasePlaneBoard): string => polylineD(boardOutline(board), true);
